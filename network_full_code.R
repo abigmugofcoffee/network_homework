@@ -1,3 +1,7 @@
+# Friendship Networks and Socioeconomic Background in Hungarian Classrooms
+# Project Work - Applied Network Science, 2026
+# by Borbála Farkasvölgyi, Zsófia Erdélyi,  Lili Probojcsevity and Anna Schenk
+
 library(readxl)
 library(dplyr)
 library(stringr)
@@ -7,23 +11,67 @@ library(igraph)
 library(purrr)
 library(readr)
 library(tibble)
+library(gridExtra)
+library(grid)
+library(ergm)
+library(network)
 
 rm(list = ls())
-#setwd("C:/Users/Schen/Documents/SDS_26_27/network/group_work")
-setwd("C:/Users/erdelyi.zsofia/OneDrive - Corvinus University of Budapest/Network Science/group project/network_homework")
+setwd("C:/Users/Schen/Documents/SDS_26_27/network/group_work")
+#setwd("C:/Users/erdelyi.zsofia/OneDrive - Corvinus University of Budapest/Network Science/group project/network_homework")
+
+################
+# Data cleaning 
+################
 
 data <- read_excel("olv_kut_vegleges.xlsx")
 
 new_names <- c("outside", "friends", "cool", "organize", "help", "leader",
                "clever", "talent", "readers", "dislike", "like")
-print(names(data)[8:18])          # <- verify before renaming
 names(data)[8:18] <- new_names
+
+# our variables
+data <- data %>%
+  select(
+    id, test_id, study_location, gender, friends,
+    q1_1, q1_2, q1_4, q1_5, q1_6, q1_7,
+    q2_1, q2_2, q3_1, q3_2, q3_3,
+    q1_9, q1_10
+  )
+
+# missing values
+colSums(is.na(data))
+
+data %>%
+  group_by(test_id) %>%
+  summarise(
+    n_students = n(),
+    n_missing = sum(is.na(q1_1)),
+    missing_pct = round(mean(is.na(q1_1)) * 100, 2)
+  ) %>%
+  arrange(desc(missing_pct))
+
+## we decided to drop classes where over 10% of students have missing values and students who did not fill out the questionnaire at all
+data <- data %>%
+  group_by(test_id) %>%
+  filter(mean(is.na(q1_1)) <= 0.10) %>%
+  ungroup()
+data <- data %>%
+  filter(!(is.na(q1_1)))
+
+colSums(is.na(data))
+
+# descriptive statistics - class size
+n_distinct(data$test_id)
+data %>%
+  count(test_id) %>%
+  summarise(mean_class_size = mean(n))
 
 ##################################
 # Making the background variable
 ##################################
 
-# parents' social-economic status
+# parents' socio-economic status
 data <- data %>% mutate(
     mother_secondary = as.integer(q1_1 >= 4),
     mother_tertiary = as.integer(q1_1 == 5),
@@ -37,24 +85,25 @@ data <- data %>% mutate(
   )
 
 # home possessions and environment
-data <- data %>% mutate(
-    computer = q2_1,
-    bathrooms = q2_2,
-    own_room    = as.integer(str_detect(q3_1, "(^|\\|)1(\\||$)")),
-    own_desk    = as.integer(str_detect(q3_1, "(^|\\|)2(\\||$)")),
-    quiet_place = as.integer(str_detect(q3_1, "(^|\\|)3(\\||$)"))
+data <- data %>%
+  mutate(
+    computer    = q2_1,
+    bathrooms   = q2_2,
+    own_room    = as.integer(str_detect(coalesce(q3_1, ""), "(^|\\|)1(\\||$)")),
+    own_desk    = as.integer(str_detect(coalesce(q3_1, ""), "(^|\\|)2(\\||$)")),
+    quiet_place = as.integer(str_detect(coalesce(q3_1, ""), "(^|\\|)3(\\||$)"))
   )
 
 # cultural capital
 data <- data %>%
   mutate(
-    novels     = as.integer(str_detect(q3_1, "(^|\\|)4(\\||$)")),
-    poetry     = as.integer(str_detect(q3_1, "(^|\\|)5(\\||$)")),
-    nonfiction = as.integer(str_detect(q3_1, "(^|\\|)6(\\||$)")),
-    comics     = as.integer(str_detect(q3_1, "(^|\\|)7(\\||$)")),
-    dictionary = as.integer(str_detect(q3_1, "(^|\\|)8(\\||$)")),
+    novels     = as.integer(str_detect(coalesce(q3_1, ""), "(^|\\|)4(\\||$)")),
+    poetry     = as.integer(str_detect(coalesce(q3_1, ""), "(^|\\|)5(\\||$)")),
+    nonfiction = as.integer(str_detect(coalesce(q3_1, ""), "(^|\\|)6(\\||$)")),
+    comics     = as.integer(str_detect(coalesce(q3_1, ""), "(^|\\|)7(\\||$)")),
+    dictionary = as.integer(str_detect(coalesce(q3_1, ""), "(^|\\|)8(\\||$)")),
     book_diversity = novels + poetry + nonfiction + comics + dictionary,
-
+    
     mother_reads       = as.integer(q1_9 <= 2),
     father_reads       = as.integer(q1_10 <= 2),
     reading_discussion = as.integer(q3_2 <= 2),
@@ -62,7 +111,7 @@ data <- data %>%
     large_library      = as.integer(q3_3 >= 4)
   )
 
-#three Principal Component Analysis
+# Principal Component Analysis for each of the three topics
 parental_vars <- c("mother_secondary", "mother_tertiary", "mother_employed", "mother_white_collar", 
                     "father_secondary", "father_tertiary", "father_employed", "father_white_collar")
 
@@ -72,75 +121,289 @@ material_vars <- c(
 cultural_vars <- c("mother_reads", "father_reads", "book_diversity", "reading_discussion", "medium_library", "large_library")
 
 ses_vars <- c(parental_vars, material_vars, cultural_vars)
-max_missing <- 4
 
-data <- data %>%
-  mutate(n_ses_missing = rowSums(is.na(across(all_of(ses_vars)))))
-print(table(data$n_ses_missing))
-
-data <- data %>%
-  mutate(
-    ses_imputed = n_ses_missing > 0 & n_ses_missing <= max_missing,
-    across(all_of(ses_vars),
-           ~ ifelse(is.na(.x) & n_ses_missing <= max_missing,
-                    median(.x, na.rm = TRUE), .x))
-  )
-
-ses_ok <- data$n_ses_missing <= max_missing
-cat("Students with SES index:", sum(ses_ok), "of", nrow(data), "\n")
-
-pca_input    <- data[ses_ok, ]
-pca_parental <- prcomp(pca_input[, parental_vars], center = TRUE, scale. = TRUE)
-pca_material <- prcomp(pca_input[, material_vars], center = TRUE, scale. = TRUE)
-pca_cultural <- prcomp(pca_input[, cultural_vars], center = TRUE, scale. = TRUE)
+pca_parental <- prcomp(data[, parental_vars], center = TRUE, scale. = TRUE)
+pca_material <- prcomp(data[, material_vars], center = TRUE, scale. = TRUE)
+pca_cultural <- prcomp(data[, cultural_vars], center = TRUE, scale. = TRUE)
 
 pca_parental$rotation[, 1]
 pca_material$rotation[, 1]
 pca_cultural$rotation[, 1]
-summary(pca_parental)$importance[2, 1]   # share of variance on PC1
+
+## share of variance on PC1
+summary(pca_parental)$importance[2, 1]
 summary(pca_material)$importance[2, 1]
 summary(pca_cultural)$importance[2, 1]
 
-# CHANGE: orient each PC automatically so that higher = higher SES
-# (all input items are coded so that larger = more advantaged).
-# Hand-placed minus signs break silently if the data or sample changes.
+# orienting each PC so that higher values indicate higher SES
 orient_pc1 <- function(pca) {
   s <- pca$x[, 1]
   if (sum(pca$rotation[, 1]) < 0) s <- -s
   as.numeric(scale(s))
 }
 
-data$parental_index <- NA_real_
-data$material_index <- NA_real_
-data$cultural_index <- NA_real_
-data$parental_index[ses_ok] <- orient_pc1(pca_parental)
-data$material_index[ses_ok] <- orient_pc1(pca_material)
-data$cultural_index[ses_ok] <- orient_pc1(pca_cultural)
+data$parental_index <- orient_pc1(pca_parental)
+data$material_index <- orient_pc1(pca_material)
+data$cultural_index <- orient_pc1(pca_cultural)
 
+# correlations between the three indices
 data %>%
   select(parental_index, material_index, cultural_index) %>%
-  cor(use = "complete.obs") %>%
+  cor() %>%
   round(3)
 
+# constructing the overall standardized SES index
 data <- data %>%
-  mutate(ses_index = as.numeric(scale(
-    (parental_index + material_index + cultural_index) / 3)))
+  mutate(
+    ses_index = as.numeric(scale(
+      (parental_index + material_index + cultural_index) / 3
+    ))
+  )
 
-ggplot(filter(data, !is.na(ses_index)), aes(x = ses_index)) +
-  geom_histogram(bins = 30, fill = "steelblue", color = "white") +
-  geom_vline(xintercept = 0, linetype = "dashed") +
-  labs(title = "Distribution of the family background index",
-       x = "Standardized SES index", y = "Number of students") +
-  theme_minimal()
+# plots about PCA
+## styling
+theme_paper <- theme_minimal(base_family = "serif", base_size = 15) +
+  theme(
+    plot.title = element_text(face = "bold", size = 17),
+    plot.title.position = "plot",
+    axis.title = element_text(size = 14),
+    axis.text = element_text(size = 12, colour = "black"),
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(colour = "grey90"),
+    legend.position = "bottom",
+    plot.background = element_rect(fill = "white", colour = NA),
+    plot.margin = margin(12, 15, 12, 15)
+  )
 
-ggplot(filter(data, !is.na(ses_index)),
-       aes(x = reorder(factor(test_id), ses_index, FUN = median), y = ses_index)) +
-  geom_boxplot(fill = "steelblue", alpha = 0.6) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  coord_flip() +
-  labs(title = "Socioeconomic composition of classrooms",
-       x = "Classroom", y = "SES index") +
-  theme_minimal()
+# A: Distribution of the SES variable
+
+p1 <- ggplot(data, aes(x = ses_index)) +
+  geom_histogram(
+    aes(y = after_stat(density)),
+    bins = 30,
+    fill = "#789AB8",
+    colour = "white",
+    linewidth = 0.3
+  ) +
+  geom_density(
+    colour = "#193B5A",
+    linewidth = 1.1
+  ) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dashed",
+    colour = "grey35",
+    linewidth = 0.5
+  ) +
+  labs(
+    title = "A: Distribution of the SES variable",
+    x = "SES variable",
+    y = "Density"
+  ) +
+  theme_paper
+
+# B: PCA loadings
+
+get_loadings <- function(pca, dimension) {
+  loadings <- pca$rotation[, 1]
+  
+  if (sum(loadings) < 0) loadings <- -loadings
+  
+  data.frame(
+    variable = names(loadings),
+    loading = as.numeric(loadings),
+    dimension = dimension
+  )
+}
+
+loadings_data <- bind_rows(
+  get_loadings(pca_parental, "Parental status"),
+  get_loadings(pca_material, "Material resources"),
+  get_loadings(pca_cultural, "Cultural capital")
+)
+
+variable_labels <- c(
+  mother_secondary = "Mother: at least secondary education",
+  mother_tertiary = "Mother: tertiary education",
+  mother_employed = "Mother: employed",
+  mother_white_collar = "Mother: white-collar job",
+  father_secondary = "Father: at least secondary education",
+  father_tertiary = "Father: tertiary education",
+  father_employed = "Father: employed",
+  father_white_collar = "Father: white-collar job",
+  computer = "Computers",
+  bathrooms = "Bathrooms",
+  own_room = "Own room",
+  own_desk = "Own desk",
+  quiet_place = "Quiet place to study",
+  mother_reads = "Mother reads",
+  father_reads = "Father reads",
+  book_diversity = "Book diversity",
+  reading_discussion = "Reading discussions",
+  medium_library = "At least medium-sized library",
+  large_library = "Large library"
+)
+
+loadings_data <- loadings_data %>%
+  mutate(
+    variable = recode(variable, !!!variable_labels),
+    dimension = factor(
+      dimension,
+      levels = c(
+        "Parental status",
+        "Material resources",
+        "Cultural capital"
+      )
+    )
+  )
+
+dimension_colours <- c(
+  "Parental status" = "#264D73",
+  "Material resources" = "#5683A5",
+  "Cultural capital" = "#91B2C7"
+)
+
+p2 <- ggplot(
+  loadings_data,
+  aes(
+    x = loading,
+    y = reorder(variable, loading),
+    fill = dimension
+  )
+) +
+  geom_col(width = 0.7) +
+  geom_vline(
+    xintercept = 0,
+    colour = "grey40",
+    linewidth = 0.4
+  ) +
+  facet_grid(
+    dimension ~ .,
+    scales = "free_y",
+    space = "free_y"
+  ) +
+  scale_fill_manual(values = dimension_colours) +
+  labs(
+    title = "B: First principal component loadings",
+    x = "PC1 loading",
+    y = NULL
+  ) +
+  theme_paper +
+  theme(
+    legend.position = "none",
+    strip.text.y = element_text(
+      angle = -90,
+      face = "bold",
+      size = 11
+    ),
+    axis.text.y = element_text(size = 11),
+    panel.grid.major.y = element_blank(),
+    panel.spacing = unit(0.6, "lines")
+  )
+
+# C: Correlations between SES dimensions
+
+cor_matrix <- data %>%
+  select(
+    "Parental status" = parental_index,
+    "Material resources" = material_index,
+    "Cultural capital" = cultural_index
+  ) %>%
+  cor(use = "complete.obs")
+
+cor_data <- as.data.frame(as.table(cor_matrix))
+
+names(cor_data) <- c(
+  "dimension1",
+  "dimension2",
+  "correlation"
+)
+
+p3 <- ggplot(
+  cor_data,
+  aes(
+    x = dimension1,
+    y = dimension2,
+    fill = correlation
+  )
+) +
+  geom_tile(
+    colour = "white",
+    linewidth = 1.2
+  ) +
+  geom_text(
+    aes(
+      label = sprintf("%.2f", correlation),
+      colour = abs(correlation) > 0.65
+    ),
+    family = "serif",
+    size = 5
+  ) +
+  scale_colour_manual(
+    values = c(
+      "FALSE" = "black",
+      "TRUE" = "white"
+    ),
+    guide = "none"
+  ) +
+  scale_fill_gradient2(
+    low = "#B65C5C",
+    mid = "white",
+    high = "#264D73",
+    midpoint = 0,
+    limits = c(-1, 1),
+    name = "Pearson's r"
+  ) +
+  scale_y_discrete(
+    limits = rev(rownames(cor_matrix))
+  ) +
+  coord_fixed() +
+  labs(
+    title = "C: Correlations between SES dimensions",
+    x = NULL,
+    y = NULL
+  ) +
+  theme_paper +
+  theme(
+    panel.grid = element_blank(),
+    axis.text.x = element_text(
+      angle = 20,
+      hjust = 1,
+      size = 11
+    ),
+    axis.text.y = element_text(size = 11),
+    legend.position = "right",
+    legend.key.height = unit(0.8, "cm"),
+    legend.title = element_text(size = 11),
+    legend.text = element_text(size = 10)
+  )
+
+right_panel <- arrangeGrob(
+  p2,
+  p3,
+  ncol = 1,
+  heights = c(2.2, 1)
+)
+
+panel <- arrangeGrob(
+  p1,
+  right_panel,
+  ncol = 2,
+  widths = c(1.5, 1)
+)
+
+grid.newpage()
+grid.draw(panel)
+
+ggsave(
+  filename = "ses_variable_panel.png",
+  plot = panel,
+  width = 22,
+  height = 10,
+  units = "in",
+  dpi = 300,
+  bg = "white"
+)
 
 #####################################
 # Creating the network for each class
@@ -148,23 +411,15 @@ ggplot(filter(data, !is.na(ses_index)),
 
 # making the graph based on friendships
 nodes <- data %>%
-  dplyr::transmute(
-    test_id = test_id,
+  transmute(
+    test_id,
     name = trimws(as.character(id)),
-    q1_2 = q1_2
+    ses_index,
+    gender,
+    study_location
   ) %>%
-  dplyr::filter(!is.na(name), name != "") %>%
-  dplyr::distinct()
-
-nodes <- data %>%
-  dplyr::transmute(
-    test_id = test_id,
-    name = trimws(as.character(id)),
-    q1_2 = q1_2,
-    ses_index = ses_index
-  ) %>%
-  dplyr::filter(!is.na(name), name != "") %>%
-  dplyr::distinct()
+  filter(!is.na(name), name != "") %>%
+  distinct()
 
 nominations <- data %>%
   dplyr::transmute(
@@ -198,144 +453,523 @@ friend_networks <- lapply(
   }
 )
 
-#####################################
+# plot a random class
+plot(
+  friend_networks[[1]],
+  layout = layout_with_fr,
+  vertex.size = 15,
+  vertex.label = NA,
+  vertex.color = "steelblue",
+  vertex.frame.color = NA,
+  edge.color = "grey60",
+  edge.arrow.size = 0.1,
+  main = "Classroom friendship network"
+)
+
+###########################
 # Class-level descriptives
-#####################################
+###########################
 
-class_desc <- imap_dfr(friend_networks, function(g, id) {
-  tibble(
-    test_id      = id,
-    n_nodes      = vcount(g),
-    n_edges      = ecount(g),
-    density      = edge_density(g),
-    reciprocity  = reciprocity(g),
-    mean_outdeg  = mean(degree(g, mode = "out")),
-    n_isolates   = sum(degree(g, mode = "all") == 0),
-    transitivity = transitivity(as.undirected(g, mode = "collapse")),
-    n_ses_na     = sum(is.na(V(g)$ses_index)),
-    ses_mean     = mean(V(g)$ses_index, na.rm = TRUE),
-    ses_sd       = sd(V(g)$ses_index, na.rm = TRUE)    # heterogeneity = opportunity structure
+network_stats <- bind_rows(
+  lapply(friend_networks, function(g) {
+    data.frame(
+      mean_out_degree = mean(degree(g, mode = "out")),
+      density = edge_density(g, loops = FALSE),
+      reciprocity = reciprocity(g),
+      transitivity = transitivity(g, type = "global")
+    )
+  }),
+  .id = "test_id"
+)
+
+network_summary <- network_stats %>%
+  pivot_longer(
+    cols = -test_id,
+    names_to = "measure",
+    values_to = "value"
+  ) %>%
+  group_by(measure) %>%
+  summarise(
+    Mean = mean(value, na.rm = TRUE),
+    Min = min(value, na.rm = TRUE),
+    Max = max(value, na.rm = TRUE),
+    SD = sd(value, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 3)))
+
+network_summary
+
+# plot the network summary statistics
+table_data <- network_summary %>%
+  mutate(
+    measure = recode(
+      measure,
+      mean_out_degree = "Mean out-degree",
+      density = "Density",
+      reciprocity = "Reciprocity",
+      transitivity = "Transitivity"
+    ),
+    measure = factor(
+      measure,
+      levels = c(
+        "Mean out-degree",
+        "Density",
+        "Reciprocity",
+        "Transitivity"
+      )
+    )
+  ) %>%
+  arrange(measure) %>%
+  select(measure, Mean, Min, Max, SD) %>%
+  mutate(across(where(is.numeric), ~ sprintf("%.3f", .x))) %>%
+  rename(Measure = measure)
+
+table_theme <- ttheme_minimal(
+  base_size = 16,
+  base_family = "serif",
+  padding = unit(c(7, 12), "mm"),
+  core = list(
+    fg_params = list(col = "black"),
+    bg_params = list(fill = "white", col = NA)
+  ),
+  colhead = list(
+    fg_params = list(fontface = "bold", col = "black"),
+    bg_params = list(fill = "white", col = NA)
   )
-})
+)
 
-print(class_desc, n = Inf)
+table_plot <- tableGrob(
+  table_data,
+  rows = NULL,
+  theme = table_theme
+)
 
-#####################################
-# Inclusion criteria for the analysis
-#####################################
-# Decide these as a group and report them. Suggested starting values:
-min_nodes    <- 10
-min_response <- 0.75
-min_edges    <- 10
+table_plot <- gtable::gtable_add_grob(
+  table_plot,
+  grobs = segmentsGrob(
+    x0 = unit(0, "npc"),
+    x1 = unit(1, "npc"),
+    y0 = unit(1, "npc"),
+    y1 = unit(1, "npc"),
+    gp = gpar(lwd = 2)
+  ),
+  t = 1, l = 1, r = ncol(table_plot)
+)
 
-class_desc <- class_desc %>%
-  mutate(included = n_nodes >= min_nodes &
-                    n_edges >= min_edges)
-table(class_desc$included)
+table_plot <- gtable::gtable_add_grob(
+  table_plot,
+  grobs = segmentsGrob(
+    x0 = unit(0, "npc"),
+    x1 = unit(1, "npc"),
+    y0 = unit(0, "npc"),
+    y1 = unit(0, "npc"),
+    gp = gpar(lwd = 1)
+  ),
+  t = 1, l = 1, r = ncol(table_plot)
+)
+
+table_plot <- gtable::gtable_add_grob(
+  table_plot,
+  grobs = segmentsGrob(
+    x0 = unit(0, "npc"),
+    x1 = unit(1, "npc"),
+    y0 = unit(0, "npc"),
+    y1 = unit(0, "npc"),
+    gp = gpar(lwd = 2)
+  ),
+  t = nrow(table_plot), l = 1, r = ncol(table_plot)
+)
+
+grid.newpage()
+grid.draw(table_plot)
+
+ggplot2::ggsave(
+  "network_summary.png",
+  plot = table_plot,
+  width = 10,
+  height = 3.8,
+  dpi = 300,
+  bg = "white"
+)
+
+# plotting the ses characteristics of classrooms
+p_ses <- data %>%
+  filter(!is.na(ses_index)) %>%
+  mutate(
+    classroom = reorder(
+      factor(test_id),
+      ses_index,
+      FUN = mean
+    )
+  ) %>%
+  ggplot(aes(x = ses_index, y = classroom)) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dashed",
+    colour = "grey50"
+  ) +
+  geom_boxplot(
+    fill = "#C6D6E5",
+    colour = "#193B65",
+    linewidth = 0.4,
+    width = 0.65,
+    outlier.size = 1,
+    outlier.alpha = 0.5
+  ) +
+  stat_summary(
+    fun = mean,
+    geom = "point",
+    colour = "#193B65",
+    size = 2
+  ) +
+  labs(
+    x = "Socioeconomic status (SES index)",
+    y = "Classrooms ordered by mean SES"
+  ) +
+  theme_minimal(
+    base_family = "serif",
+    base_size = 16
+  ) +
+  theme(
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    axis.text.x = element_text(colour = "black"),
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor = element_blank(),
+    plot.background = element_rect(
+      fill = "white", colour = NA
+    )
+  )
+
+p_ses
+
+ggsave(
+  "classroom_ses_boxplots.png",
+  plot = p_ses,
+  width = 9,
+  height = 13,
+  dpi = 300,
+  bg = "white"
+)
 
 #####################################
 # SES assortativity with null models
 #####################################
-# Observed r alone is hard to interpret in small classes: its expected value
-# under "no homophily" is not exactly 0 and its spread depends on class size.
-# So each class gets two reference distributions:
-#   1) permutation: shuffle SES among students, keep the network fixed
+
+#   permutation: shuffle SES among students, keep the network fixed
 #      -> "is there more SES-sorting than chance, given this network?"
-#   2) degree-preserving rewiring: keep SES and every student's in/out degree,
-#      randomise who is tied to whom (the "random network" from the consultation)
 
-ses_assort_test <- function(g, n_perm = 1000, n_rewire = 500, mutual_only = FALSE) {
-  # students without SES are left out of this measure only
-  g <- induced_subgraph(g, which(!is.na(V(g)$ses_index)))
-  directed <- !mutual_only
-  if (mutual_only) g <- as.undirected(g, mode = "mutual")
-  x <- V(g)$ses_index
+n_perm <- 1000
 
-  empty <- tibble(r_obs = NA_real_, perm_mean = NA_real_, perm_sd = NA_real_,
-                  z_perm = NA_real_, p_perm = NA_real_,
-                  rew_mean = NA_real_, z_rewire = NA_real_, p_rewire = NA_real_,
-                  n_used = vcount(g), e_used = ecount(g))
-  if (ecount(g) < 5 || sd(x) == 0) return(empty)
+set.seed(42)
+assortativity_results <- bind_rows(
+  lapply(friend_networks, function(g) {
+    
+    ses <- V(g)$ses_index
+    
+    observed <- assortativity(
+      g, ses, directed = TRUE
+    )
+    
+    null_values <- replicate(n_perm, {
+      assortativity(
+        g, sample(ses), directed = TRUE
+      )
+    })
+    
+    data.frame(
+      observed = observed,
+      null_mean = mean(null_values),
+      null_sd = sd(null_values),
+      null_lower = quantile(null_values, 0.05),
+      null_upper = quantile(null_values, 0.95),
+      effect_size = observed - mean(null_values),
+      z_score = (observed - mean(null_values)) /
+        sd(null_values),
+      p_value = (1 + sum(null_values >= observed)) /
+        (n_perm + 1)
+    )
+  }),
+  .id = "test_id"
+) %>%
+  mutate( 
+    significant = p_value < 0.05
+  )
 
-  r_obs <- assortativity(g, x, directed = directed)
+table(assortativity_results$significant)
 
-  r_perm <- replicate(n_perm, assortativity(g, sample(x), directed = directed))
+# plot the results
+plot_data <- assortativity_results %>%
+  arrange(observed) %>%
+  mutate(
+    classroom = row_number(),
+    significance = if_else(
+      significant,
+      "Significant",
+      "Not significant"
+    )
+  )
 
-  r_rew <- replicate(n_rewire, {
-    g_r <- rewire(g, keeping_degseq(niter = ecount(g) * 10))
-    assortativity(g_r, x, directed = directed)
-  })
+p_assortativity <- ggplot(
+  plot_data,
+  aes(y = classroom)
+) +
+  geom_vline(
+    xintercept = 0,
+    linetype = "dashed",
+    colour = "grey50"
+  ) +
+  geom_segment(
+    aes(
+      x = null_lower,
+      xend = null_upper,
+      yend = classroom
+    ),
+    colour = "grey70",
+    linewidth = 1.1
+  ) +
+  geom_point(
+    aes(x = null_mean),
+    colour = "grey50",
+    size = 1.8
+  ) +
+  geom_point(
+    aes(x = observed, colour = significance),
+    size = 2.8
+  ) +
+  scale_colour_manual(
+    values = c(
+      "Not significant" = "#193B65",
+      "Significant" = "#B94A48"
+    )
+  ) +
+  labs(
+    x = "SES assortativity",
+    y = "Classrooms ordered by observed assortativity",
+    colour = NULL
+  ) +
+  theme_minimal(
+    base_family = "serif",
+    base_size = 16
+  ) +
+  theme(
+    legend.position = "top",
+    axis.text.y = element_blank(),
+    axis.ticks.y = element_blank(),
+    axis.text.x = element_text(colour = "black"),
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor = element_blank(),
+    plot.background = element_rect(
+      fill = "white", colour = NA
+    )
+  )
 
-  tibble(
-    r_obs     = r_obs,
-    perm_mean = mean(r_perm, na.rm = TRUE),
-    perm_sd   = sd(r_perm, na.rm = TRUE),
-    perm_lo   = quantile(r_perm, 0.025, na.rm = TRUE),
-    perm_hi   = quantile(r_perm, 0.975, na.rm = TRUE),
-    z_perm    = (r_obs - mean(r_perm, na.rm = TRUE)) / sd(r_perm, na.rm = TRUE),
-    # one-sided: homophily hypothesis = more similar than chance
-    p_perm    = (sum(r_perm >= r_obs, na.rm = TRUE) + 1) / (sum(!is.na(r_perm)) + 1),
-    rew_mean  = mean(r_rew, na.rm = TRUE),
-    z_rewire  = (r_obs - mean(r_rew, na.rm = TRUE)) / sd(r_rew, na.rm = TRUE),
-    p_rewire  = (sum(r_rew >= r_obs, na.rm = TRUE) + 1) / (sum(!is.na(r_rew)) + 1),
-    n_used    = vcount(g),
-    e_used    = ecount(g)
+p_assortativity
+
+ggsave(
+  "classroom_ses_assortativity.png",
+  plot = p_assortativity,
+  width = 9,
+  height = 13,
+  dpi = 300,
+  bg = "white"
+)
+
+#######################################
+# SES assortativity and settlement type
+#######################################
+
+assortativity_results$test_id <- as.character(assortativity_results$test_id)
+nodes$test_id <- as.character(nodes$test_id)
+
+assortativity_results %>%
+  left_join(
+    nodes %>% distinct(test_id, study_location),
+    by = "test_id"
+  ) %>%
+  group_by(study_location) %>%
+  summarise(
+    n_classes = n(),
+    n_significant = sum(significant),
+    pct_significant = 100 * mean(significant),
+    mean_assortativity = mean(observed),
+    .groups = "drop"
+  )
+
+#######
+# ERGM
+#######
+
+# ergm requires network objects
+ergm_networks <- lapply(friend_networks, function(g) {
+  
+  adj <- as.matrix(igraph::as_adjacency_matrix(g))
+  
+  net <- network::as.network(
+    adj,
+    directed = TRUE,
+    loops = FALSE
+  )
+  
+  net
+})
+
+# Model 1: edges, mutual, gwesp
+
+set.seed(42)
+
+model1_all <- lapply(ergm_networks, function(net) {
+  
+  tryCatch(
+    ergm(
+      net ~ edges +
+        mutual +
+        gwesp(0.25, fixed = TRUE)
+    ),
+    error = function(e) NULL
+  )
+  
+})
+
+model1_results <- bind_rows(
+  lapply(model1_all, function(m) {
+    
+    if (is.null(m)) return(NULL)
+    
+    results <- as.data.frame(summary(m)$coefficients)
+    results$term <- rownames(results)
+    
+    results
+  }),
+  .id = "test_id"
+)
+
+model1_results
+
+# only 42 classes converge we have to do something with this
+
+failed_classes <- names(model1_all)[
+  sapply(model1_all, is.null)
+]
+
+set.seed(123)
+
+for (i in failed_classes) {
+  
+  model1_all[i] <- list(
+    tryCatch(
+      ergm(
+        ergm_networks[[i]] ~
+          edges +
+          mutual +
+          gwesp(0.25, fixed = TRUE)
+      ),
+      error = function(e) {
+        message(i, ": ", conditionMessage(e))
+        NULL
+      }
+    )
   )
 }
 
-included_ids <- class_desc$test_id[class_desc$included]
+model1_results <- bind_rows(
+  lapply(model1_all, function(m) {
+    
+    if (is.null(m)) return(NULL)
+    
+    results <- as.data.frame(summary(m)$coefficients)
+    results$term <- rownames(results)
+    
+    results
+  }),
+  .id = "test_id"
+)
 
-# main measure: directed nominations
-assort_results <- imap_dfr(friend_networks[included_ids],
-                           ~ ses_assort_test(.x) %>% mutate(test_id = .y))
-
-# robustness: mutual (reciprocated) friendships only
-assort_mutual <- imap_dfr(friend_networks[included_ids],
-                          ~ ses_assort_test(.x, n_rewire = 200, mutual_only = TRUE) %>%
-                            mutate(test_id = .y)) %>%
-  select(test_id, r_mutual = r_obs, z_mutual = z_perm, p_mutual = p_perm)
-
-# optional: gender assortativity as a benchmark (gender homophily is usually strong)
-# gender_assort <- imap_dfr(friend_networks[included_ids], ~ tibble(
-#   test_id = .y,
-#   r_gender = assortativity_nominal(.x, as.integer(factor(V(.x)$gender)), directed = TRUE)))
-
-assort_results <- assort_results %>%
-  left_join(assort_mutual, by = "test_id") %>%
-  mutate(
-    sig_perm = p_perm < 0.05,
-    # multiple testing across classes: false discovery rate correction
-    p_perm_fdr = p.adjust(p_perm, method = "BH")
-  )
-
-# summary across classes
-assort_results %>%
+model1_summary <- model1_results %>%
+  group_by(term) %>%
   summarise(
-    n_classes        = n(),
-    mean_r           = mean(r_obs, na.rm = TRUE),
-    median_r         = median(r_obs, na.rm = TRUE),
-    mean_z           = mean(z_perm, na.rm = TRUE),
-    share_sig        = mean(sig_perm, na.rm = TRUE),
-    share_sig_fdr    = mean(p_perm_fdr < 0.05, na.rm = TRUE),
-    cor_directed_mutual = cor(r_obs, r_mutual, use = "complete.obs")
+    n_classes = n(),
+    mean_estimate = mean(Estimate),
+    median_estimate = median(Estimate),
+    min_estimate = min(Estimate),
+    max_estimate = max(Estimate),
+    sd_estimate = sd(Estimate),
+    n_positive = sum(Estimate > 0),
+    n_negative = sum(Estimate < 0),
+    n_significant = sum(`Pr(>|z|)` < 0.05),
+    .groups = "drop"
   )
 
-# overall test: is the average class more SES-assortative than chance?
-# (z-scores combined across classes, Stouffer's method)
-z_all <- na.omit(assort_results$z_perm)
-stouffer_z <- sum(z_all) / sqrt(length(z_all))
-c(stouffer_z = stouffer_z, p = pnorm(stouffer_z, lower.tail = FALSE))
+print(model1_summary, width = Inf)
 
-# plot: observed r with the 95% range expected by chance
-ggplot(assort_results,
-       aes(x = reorder(test_id, r_obs), y = r_obs)) +
-  geom_linerange(aes(ymin = perm_lo, ymax = perm_hi), color = "grey70", linewidth = 2) +
-  geom_point(aes(color = sig_perm), size = 2) +
-  geom_hline(yintercept = 0, linetype = "dashed") +
-  scale_color_manual(values = c(`FALSE` = "grey40", `TRUE` = "steelblue"),
-                     labels = c("Not significant", "p < .05"), name = NULL) +
-  coord_flip() +
-  labs(title = "SES assortativity in classroom friendship networks",
-       subtitle = "Grey bar: 95% range under random reshuffling of SES",
-       x = "Classroom", y = "SES assortativity (directed)") +
-  theme_minimal()
+## plot showing the coefficient distributions
+
+ggplot(model1_results, aes(x = term, y = Estimate)) +
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed",
+    colour = "grey50"
+  ) +
+  geom_boxplot(
+    fill = "#C6D6E5",
+    colour = "#193B65",
+    outlier.shape = NA
+  ) +
+  geom_jitter(
+    width = 0.12,
+    alpha = 0.6,
+    colour = "#193B65"
+  ) +
+  scale_x_discrete(
+    labels = c(
+      "edges" = "Edges",
+      "mutual" = "Reciprocity",
+      "gwesp.OTP.fixed.0.25" = "Triadic closure"
+    )
+  ) +
+  labs(
+    x = NULL,
+    y = "Estimated ERGM coefficient"
+  ) +
+  theme_minimal(base_family = "serif", base_size = 16)
+
+saveRDS(model1_all, "model1_all.rds")
+
+# something is off w one class
+
+model1_outliers <- model1_results %>%
+  group_by(term) %>%
+  mutate(
+    lower = quantile(Estimate, 0.25) - 1.5 * IQR(Estimate),
+    upper = quantile(Estimate, 0.75) + 1.5 * IQR(Estimate),
+    outlier = Estimate < lower | Estimate > upper
+  ) %>%
+  ungroup() %>%
+  filter(outlier)
+
+model1_outliers
+
+outlier_classes <- unique(model1_outliers$test_id)
+
+model1_results %>%
+  filter(test_id %in% outlier_classes) %>%
+  arrange(test_id, term)
+
+g <- friend_networks[["16243"]]
+
+set.seed(42)
+
+plot(
+  g,
+  layout = igraph::layout_with_fr(g),
+  vertex.size = 12,
+  vertex.label = NA,
+  vertex.color = "steelblue",
+  vertex.frame.color = NA,
+  edge.color = "grey60",
+  edge.arrow.size = 0.3,
+  main = "Classroom 16243"
+)
+
+# Model 2:
