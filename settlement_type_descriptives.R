@@ -105,9 +105,9 @@ if (any(class_ses$n_settlement_types != 1) || any(is.na(class_ses$study_location
 
 settlement_labels <- c(
   "Budapest" = "Budapest",
-  "Község" = "Village",
   "Megyei jogú város" = "City with county rights",
-  "Város" = "Town"
+  "Város" = "Town",
+  "Község" = "Village"
 )
 
 untranslated_settlements <- setdiff(
@@ -252,7 +252,10 @@ settlement_table_data <- settlement_summary %>%
     Metric = metric,
     N = N_classes
   ) %>%
-  select(Settlement, Metric, N, Mean, SD, Median, Min, Max)
+  select(Settlement, Metric, N, Mean, SD, Median, Min, Max) %>%
+  group_by(Settlement) %>%
+  mutate(Settlement = if_else(row_number() == 1, Settlement, "")) %>%
+  ungroup()
 
 settlement_table_theme <- gridExtra::ttheme_minimal(
   base_size = 14,
@@ -285,6 +288,22 @@ settlement_table_plot <- gtable::gtable_add_grob(
   ),
   t = 1, l = 1, r = ncol(settlement_table_plot)
 )
+
+for (separator_row in c(4, 7, 10)) {
+  settlement_table_plot <- gtable::gtable_add_grob(
+    settlement_table_plot,
+    grobs = grid::segmentsGrob(
+      x0 = grid::unit(0, "npc"),
+      x1 = grid::unit(1, "npc"),
+      y0 = grid::unit(0, "npc"),
+      y1 = grid::unit(0, "npc"),
+      gp = grid::gpar(lwd = 1)
+    ),
+    t = separator_row,
+    l = 1,
+    r = ncol(settlement_table_plot)
+  )
+}
 
 settlement_table_plot <- gtable::gtable_add_grob(
   settlement_table_plot,
