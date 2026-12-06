@@ -1008,4 +1008,272 @@ plot(
 )
 dev.off()
 
-# Model 2:
+
+################################################################
+# ERGM Model 2 adding SES and gender to the baseline model
+
+
+# Model 2 = Model 1 (edges, mutual, gwesp)
+#           + sender and receiver effects of SES and gender
+#           + gender homophily
+
+
+#Check the variables
+#---------------------------------------------------------------
+
+# How is gender coded, and are there missing values
+# (ERGM needs a complete attribute for every student)
+table(data$gender, useNA = "ifany")
+
+# SES index should be centered around 0 (standardized) and have no NAs
+summary(data$ses_index)
+
+
+#Build network objects that carry the node attributes
+#---------------------------------------------------------------
+
+# Our earlier 'ergm_networks' contain only the ties, not the students'
+# SES or gender. Here we create a new list in which every network also
+# stores these attributes
+
+ergm_networks_attr <- lapply(friend_networks, function(g) {
+  
+  # adjacency matrix (1 = student i nominated student j)
+  adj <- as.matrix(igraph::as_adjacency_matrix(g))
+  
+ 
+  net <- network::as.network(adj, directed = TRUE, loops = FALSE)
+  
+  # attach the node attributes.
+  
+  net %v% "ses_index" <- V(g)$ses_index
+  net %v% "gender"    <- V(g)$gender
+  
+  net
+})
+
+# check 1: same number of ties in the igraph and network objects
+
+all(sapply(names(friend_networks), function(i) {
+  network::network.edgecount(ergm_networks_attr[[i]]) ==
+    igraph::ecount(friend_networks[[i]])
+}))
+
+# check 2: each student has the same number of outgoing ties
+
+all(sapply(names(friend_networks), function(i) {
+  out_net <- rowSums(as.matrix(ergm_networks_attr[[i]]))
+  out_ig  <- igraph::degree(friend_networks[[i]], mode = "out")
+  all(unname(out_net) == unname(out_ig))
+}))
+
+
+#Helper functions
+#---------------------------------------------------------------
+# fit Model 2 with the same procedure
+# steps in functions
+
+# (a) Fit one ERGM for one classroom network.
+#     model = 2
+#     If estimation fails, the function returns NULL instead of
+#     stopping the whole loop (same as in Model 1).
+fit_ergm_model <- function(net, model, seed) {
+  
+  set.seed(seed)
+  
+  tryCatch({
+    
+    if (model == 2) {
+      
+      ergm(
+        net ~ edges +                         # baseline tie probability (density)
+          mutual +                            # reciprocity: mutual nominations
+          gwesp(0.25, fixed = TRUE) +         # triadic closure (decay fixed at 0.25)
+          nodeocov("ses_index") +             # sender effect of SES (nominates more?)
+          nodeicov("ses_index") +             # receiver effect of SES (nominated more?)
+          nodeofactor("gender") +             # sender effect of gender
+          nodeifactor("gender") +             # receiver effect of gender
+          nodematch("gender")                 # gender homophily (same-gender ties)
+      )
+      
+    } else {
+      
+      
+      # A negative coefficient means, the larger the SES gap between two
+      # students, the lower the chance of a friendship tie = SES homophily.
+      ergm(
+        net ~ edges +
+          mutual +
+          gwesp(0.25, fixed = TRUE) +
+          nodeocov("ses_index") +
+          nodeicov("ses_index") +
+          nodeofactor("gender") +
+          nodeifactor("gender") +
+          nodematch("gender") +
+          absdiff("ses_index")                # absolute SES difference
+      )
+    }
+    
+  }, error = function(e) NULL)
+}
+
+# (b) Fit the chosen model for all classrooms.
+#     First try with seed 42; classrooms that fail are re-estimated with
+#     seed 123, and if they still fail, with seed 2024.
+fit_all <- function(nets, model) {
+  
+  # first attempt for every classroom
+  models <- lapply(nets, fit_ergm_model, model = model, seed = 42)
+  
+  # retry the failed ones with other seeds
+  for (s in c(123, 2024)) {
+    
+    failed <- names(models)[sapply(models, is.null)]
+    
+    for (i in failed) {
+      
+      models[i] <- list(fit_ergm_model(nets[[i]], model = model, seed = s))
+    }
+  }
+  
+  models
+}
+
+# (c) Collect the coefficient tables of all fitted models into one table
+
+extract_coefs <- function(models) {
+  
+  bind_rows(
+    lapply(models, function(m) {
+      
+      # skip classrooms where no model could be fitted
+      if (is.null(m)) return(NULL)
+      
+      res <- as.data.frame(summary(m)$coefficients)
+      res$term <- rownames(res)
+      
+      # skip models where a standard error could not be computed
+      
+      if (any(is.na(res$`Std. Error`))) return(NULL)
+      
+      res
+    }),
+    .id = "test_id"      # classroom identifier
+  )
+}
+
+# (d) Summarise each term across classrooms: how many classrooms,
+#     typical size of the coefficient, and how many are positive /
+#     negative / significant at the 5% level.
+summarise_ergm <- function(results) {
+  
+  results %>%
+    group_by(term) %>%
+    summarise(
+      n_classes       = n(),
+      median_estimate = median(Estimate),
+      mean_estimate   = mean(Estimate),
+      sd_estimate     = sd(Estimate),
+      n_positive      = sum(Estimate > 0),
+      n_negative      = sum(Estimate < 0),
+      n_sig_positive  = sum(`Pr(>|z|)` < 0.05 & Estimate > 0),
+      n_sig_negative  = sum(`Pr(>|z|)` < 0.05 & Estimate < 0),
+      .groups = "drop"
+    )
+}
+
+
+# Step 4: Model 2
+#---------------------------------------------------------------
+
+model2_all <- fit_all(ergm_networks_attr, model = 2)
+
+# save the fitted models
+saveRDS(model2_all, "model2_all.rds")
+
+# number of classrooms where a model was fitted
+sum(!sapply(model2_all, is.null))
+
+# coefficient table of all classrooms
+model2_results <- extract_coefs(model2_all)
+
+# number of classrooms kept after dropping unreliable standard errors
+
+n_distinct(model2_results$test_id)
+
+# summary across classrooms
+model2_summary <- summarise_ergm(model2_results)
+print(model2_summary, width = Inf)
+
+#distribution of the Model 2 coefficients across classrooms
+#---------------------------------------------------------------
+
+# order and readable names of the terms
+
+term_labels <- c(
+  "edges"                   = "Edges",
+  "mutual"                  = "Reciprocity",
+  "gwesp.OTP.fixed.0.25"    = "Triadic closure",
+  "nodematch.gender"        = "Gender homophily",
+  "nodeocov.ses_index"      = "SES: sender",
+  "nodeicov.ses_index"      = "SES: receiver",
+  "nodeofactor.gender.male" = "Gender (male): sender",
+  "nodeifactor.gender.male" = "Gender (male): receiver"
+)
+
+model2_plot_data <- model2_results %>%
+  mutate(
+    # significant at the 5% level or not (shown by the shape of the points)
+    significant = ifelse(`Pr(>|z|)` < 0.05,
+                         "Significant (p < 0.05)", "Not significant"),
+    # readable panel titles
+    term = factor(term, levels = names(term_labels),
+                  labels = unname(term_labels))
+  )
+
+# check: should print 0
+sum(is.na(model2_plot_data$term))
+
+p_m2 <- ggplot(model2_plot_data, aes(x = term, y = Estimate)) +
+  # dashed line at 0 = no effect
+  geom_hline(
+    yintercept = 0,
+    linetype = "dashed",
+    colour = "grey50"
+  ) +
+  # box = middle 50% of the classrooms, line inside = median
+  geom_boxplot(
+    fill = "#C6D6E5",
+    colour = "#193B65",
+    outlier.shape = NA
+  ) +
+  # every classroom as a point (filled = significant, open = not significant)
+  geom_jitter(
+    aes(shape = significant),
+    width = 0.12,
+    height = 0,
+    alpha = 0.6,
+    colour = "#193B65"
+  ) +
+  scale_shape_manual(
+    values = c("Significant (p < 0.05)" = 16, "Not significant" = 1)
+  ) +
+  # one panel per term, each with its own vertical axis
+  facet_wrap(~ term, scales = "free", ncol = 4) +
+  labs(
+    x = NULL,
+    y = "Estimated ERGM coefficient",
+    shape = NULL
+  ) +
+  theme_minimal(base_family = "serif", base_size = 16) +
+  theme(
+    legend.position = "top",
+    
+    axis.text.x = element_blank(),
+    axis.ticks.x = element_blank()
+  )
+
+p_m2
+
+ggsave("ergm_model2_coefficients.png", plot = p_m2,
+       width = 14, height = 8, dpi = 300, bg = "white")
