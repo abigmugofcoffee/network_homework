@@ -17,8 +17,14 @@ library(ergm)
 library(network)
 
 rm(list = ls())
-setwd("C:/Users/Schen/Documents/SDS_26_27/network/group_work")
-#setwd("C:/Users/erdelyi.zsofia/OneDrive - Corvinus University of Budapest/Network Science/group project/network_homework")
+
+results_dir <- file.path(getwd(), "results")
+
+if (dir.exists(results_dir)) {
+  unlink(results_dir, recursive = TRUE)
+}
+
+dir.create(results_dir, showWarnings = FALSE)
 
 ################
 # Data cleaning 
@@ -396,7 +402,7 @@ grid.newpage()
 grid.draw(panel)
 
 ggsave(
-  filename = "ses_variable_panel.png",
+  filename = file.path(results_dir, "ses_variable_panel.png"),
   plot = panel,
   width = 22,
   height = 10,
@@ -454,6 +460,14 @@ friend_networks <- lapply(
 )
 
 # plot a random class
+png(
+  filename = file.path(results_dir, "example_classroom_friendship_network.png"),
+  width = 10,
+  height = 10,
+  units = "in",
+  res = 300,
+  bg = "white"
+)
 plot(
   friend_networks[[1]],
   layout = layout_with_fr,
@@ -465,6 +479,7 @@ plot(
   edge.arrow.size = 0.1,
   main = "Classroom friendship network"
 )
+dev.off()
 
 ###########################
 # Class-level descriptives
@@ -585,7 +600,7 @@ grid.newpage()
 grid.draw(table_plot)
 
 ggplot2::ggsave(
-  "network_summary.png",
+  file.path(results_dir, "network_summary.png"),
   plot = table_plot,
   width = 10,
   height = 3.8,
@@ -645,7 +660,7 @@ p_ses <- data %>%
 p_ses
 
 ggsave(
-  "classroom_ses_boxplots.png",
+  file.path(results_dir, "classroom_ses_boxplots.png"),
   plot = p_ses,
   width = 9,
   height = 13,
@@ -768,7 +783,7 @@ p_assortativity <- ggplot(
 p_assortativity
 
 ggsave(
-  "classroom_ses_assortativity.png",
+  file.path(results_dir, "classroom_ses_assortativity.png"),
   plot = p_assortativity,
   width = 9,
   height = 13,
@@ -905,7 +920,10 @@ print(model1_summary, width = Inf)
 
 ## plot showing the coefficient distributions
 
-ggplot(model1_results, aes(x = term, y = Estimate)) +
+p_coefficient_distributions <- ggplot(
+  model1_results,
+  aes(x = term, y = Estimate)
+) +
   geom_hline(
     yintercept = 0,
     linetype = "dashed",
@@ -934,6 +952,15 @@ ggplot(model1_results, aes(x = term, y = Estimate)) +
   ) +
   theme_minimal(base_family = "serif", base_size = 16)
 
+ggsave(
+  filename = file.path(results_dir, "ergm_coefficient_distributions.png"),
+  plot = p_coefficient_distributions,
+  width = 9,
+  height = 6,
+  dpi = 300,
+  bg = "white"
+)
+
 saveRDS(model1_all, "model1_all.rds")
 
 # something is off w one class
@@ -960,6 +987,14 @@ g <- friend_networks[["16243"]]
 
 set.seed(42)
 
+png(
+  filename = file.path(results_dir, "classroom_16243_friendship_network.png"),
+  width = 10,
+  height = 10,
+  units = "in",
+  res = 300,
+  bg = "white"
+)
 plot(
   g,
   layout = igraph::layout_with_fr(g),
@@ -971,5 +1006,6 @@ plot(
   edge.arrow.size = 0.3,
   main = "Classroom 16243"
 )
+dev.off()
 
 # Model 2:
